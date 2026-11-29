@@ -270,7 +270,7 @@ describe('Politiche CSEN & Sistema Rinnovi 2027', () => {
             expect(res.body.error).toContain('Certificato medico');
         });
 
-        it('preserva i giorni residui quando un tesserato INTEGRATIVA_B rinnova in anticipo nei -60 giorni', async () => {
+        it('applica la regola 01/09-31/12 -> 31/12/(N+1) anche su INTEGRATIVA_B con scadenza 2026-12-20', async () => {
             mockSupabaseState.profile = {
                 id: 'user-123',
                 nome: 'Elena',
@@ -298,7 +298,38 @@ describe('Politiche CSEN & Sistema Rinnovi 2027', () => {
 
             expect(res.statusCode).toBe(200);
             const args = mockStripeCreate.mock.calls[0][0];
-            expect(args.metadata.nuova_scadenza_tessera).toBe('2027-12-20');
+            expect(args.metadata.nuova_scadenza_tessera).toBe('2027-12-31');
+        });
+
+        it('preserva i +365 giorni dalla scadenza residua quando la decorrenza e tra 01/01 e 31/08 (INTEGRATIVA_B)', async () => {
+            mockSupabaseState.profile = {
+                id: 'user-123',
+                nome: 'Marco',
+                cognome: 'Gialli',
+                email: 'marco@example.com',
+                tipo_adesione: 'tesserato',
+                tipo_tessera: 'tessera_integrativa_b',
+                anagrafiche: [{
+                    id: 'anag-1',
+                    registro_soci: [],
+                    registro_tesserati: [{ id_tesserato: 16, stato_tesseramento: 'ATTIVO', livello_copertura: 'INTEGRATIVA_B', data_richiesta_tesseramento: '2026-01-05', data_scadenza_tessera: '2027-01-05' }],
+                    certificati_medici: [{ id: 'c1', stato_validazione: 'VERDE', data_scadenza: '2027-08-01', created_at: '2026-08-01T10:00:00Z' }],
+                    documenti_identita: [{ id: 'd1', tipo_documento: 'PERSONALE', stato_validazione: 'VERDE', data_scadenza: '2030-01-01', created_at: '2026-01-05T10:00:00Z' }]
+                }]
+            };
+
+            const { default: handler } = await import('../api/create-checkout-session.js');
+            const req = {
+                method: 'POST',
+                headers: { authorization: 'Bearer valid-token', origin: 'https://portal.adrenalinaclub.it' },
+                body: { type: 'rinnovo_annuale', rinnova_socio: false, rinnova_tessera: true, tipo_tessera: 'tessera_integrativa_b' }
+            };
+            const res = makeRes();
+            await handler(req, res);
+
+            expect(res.statusCode).toBe(200);
+            const args = mockStripeCreate.mock.calls[0][0];
+            expect(args.metadata.nuova_scadenza_tessera).toBe('2028-01-05');
         });
     });
 

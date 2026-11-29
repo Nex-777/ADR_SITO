@@ -4,7 +4,7 @@
                 SUPABASE_URL: "https://zpategmkelqmexetpaot.supabase.co",
                 SUPABASE_KEY: "sb_publishable_hiNKo7e_8AKZm64nWou6zQ_YtSOaGQF",
                 API_BASE_URL: window.location.origin,
-                VERSION: "1.06.43"
+                VERSION: "1.06.44"
             };
         }
         const SUPABASE_URL = APP_CONFIG.SUPABASE_URL;
@@ -8088,13 +8088,15 @@
         }
 
         function calcolaScadenzaTesseraCsenClient(dataIso, livello) {
+            const [year, month] = dataIso.split('-').map(Number);
+            if (month >= 9) {
+                return `${year + 1}-12-31`;
+            }
             const liv = String(livello || 'BASE').toUpperCase();
             if (liv === 'INTEGRATIVA_A' || liv === 'INTEGRATIVA_B') {
                 return addDaysIsoClient(dataIso, 365);
             }
-            const [year, month] = dataIso.split('-').map(Number);
-            const scadYear = month >= 9 ? year + 1 : year;
-            return `${scadYear}-12-31`;
+            return `${year}-12-31`;
         }
 
         function mapTipoTesseraToLivello(tipoTessera) {
@@ -8134,11 +8136,16 @@
                 const baseDate = hasResidual ? _renewalState.scadTessIso : _renewalState.todayStr;
                 const estScad = calcolaScadenzaTesseraCsenClient(baseDate, liv);
                 const estIt = formatToItalianDate(estScad);
+                const baseMonth = Number(baseDate.split('-')[1]);
                 previewEl.textContent = '';
                 const line1 = document.createElement('div');
-                line1.textContent = liv === 'BASE'
-                    ? `✓ Nuova scadenza prevista: ${estIt} (regola CSEN Base/Silver/Gold)`
-                    : `✓ Nuova scadenza prevista: ${estIt} (+365 giorni dalla decorrenza del rinnovo)`;
+                if (baseMonth >= 9) {
+                    line1.textContent = `✓ Nuova scadenza prevista: ${estIt} (regola CSEN dal 1° Settembre: validità fino al 31/12 dell'anno successivo)`;
+                } else if (liv === 'BASE') {
+                    line1.textContent = `✓ Nuova scadenza prevista: ${estIt} (regola CSEN Base/Silver/Gold)`;
+                } else {
+                    line1.textContent = `✓ Nuova scadenza prevista: ${estIt} (+365 giorni dalla decorrenza del rinnovo)`;
+                }
                 previewEl.appendChild(line1);
                 if (hasResidual) {
                     const line2 = document.createElement('div');

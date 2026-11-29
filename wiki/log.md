@@ -2,6 +2,11 @@
 
 Chronological append-only record of ingestions, lint passes, and updates to the LLM Wiki.
 
+## [2026-11-29] bugfix | Estensione Regola CSEN 01/09-31/12 -> 31/12/(N+1) a Tutte le Tessere (v1.06.44)
+- Database (supabase/migration_csen_sept_rule_all_cards.sql): aggiornata calcola_scadenza_tessera_csen per applicare la scadenza 31/12/(N+1) a tutte le tessere (BASE, INTEGRATIVA_A, INTEGRATIVA_B) emesse dal 01/09 al 31/12; ricalcolati i 12 iscritti 01/09/2025-31/12/2025 al 2026-12-31 (preservando i SOSPESO per certificato medico) e ripristinati ad ATTIVO Eleonora Filipponi e Federica Farcomeni.
+- Backend, UI e Bot CSEN (api/create-checkout-session.js, portal/dashboard.js, scripts/csen_sync_active.js): allineate calcolaScadenzaTesseraCsen e calcolaScadenzaTesseraCsenClient; protetto csen_sync_active.js con scegliScadenzaMigliore affinche la data letta sul portale CSEN non accorci mai la scadenza rispetto alla regola 01/09-31/12.
+- Wiki e Test (wiki/logiche.md, wiki/database_schema.md, tests/csen-policies-renewal.test.js): aggiornata documentazione e test Vitest (30 file, 339 test passati), npm run knip (exit code 0). Versione globale aggiornata a v1.06.44.
+
 ## [2026-11-17] ingest | Consolidamento LLM Wiki Tariffe Presidenza, Trigger Quote e Pagamenti Netti (v1.06.41)
 - Aggiornati wiki/database_schema.md e wiki/auth_and_payments.md con documentazione della RLS Modifica tariffe riservata presidenza su configurazioni_tariffe, hardening trigger_calcola_quota su INSERT/UPDATE di utenti e rimozione spese Stripe 2%.
 - Versione globale aggiornata a v1.06.41.

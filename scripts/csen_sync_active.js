@@ -132,6 +132,38 @@ function analizzaStatoTessera(htmlContent) {
     return { necessitaRinnovo, tesseraAttiva, numeroCorrente, annoScadenza, dataScadenzaIso };
 }
 
+function addDaysIso(isoDate, days) {
+    const [y, m, d] = isoDate.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return dt.toISOString().split('T')[0];
+}
+
+function calcolaScadenzaTesseraCsen(dataIso, livello) {
+    if (!dataIso) return null;
+    const [year, month] = String(dataIso).split('-').map(Number);
+    if (!year || !month) return null;
+    if (month >= 9) {
+        return `${year + 1}-12-31`;
+    }
+    const liv = String(livello || 'BASE').toUpperCase();
+    if (liv === 'INTEGRATIVA_A' || liv === 'INTEGRATIVA_B') {
+        return addDaysIso(dataIso, 365);
+    }
+    return `${year}-12-31`;
+}
+
+function scegliScadenzaMigliore(dataCsenIso, dataRichiestaIso, livello, dataDbAttuale) {
+    const candidates = [
+        dataCsenIso,
+        calcolaScadenzaTesseraCsen(dataRichiestaIso, livello),
+        dataDbAttuale
+    ].filter(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d));
+    if (candidates.length === 0) return null;
+    candidates.sort();
+    return candidates[candidates.length - 1];
+}
+
 // -------------------------------------------------------
 // Funzione principale di sincronizzazione
 // -------------------------------------------------------
@@ -188,6 +220,8 @@ async function syncCsen() {
         .select(`
             id_tesserato,
             livello_copertura,
+            data_richiesta_tesseramento,
+            data_scadenza_tessera,
             anagrafica_id,
             sync_csen_status,
             numero_tessera_csen,
@@ -476,11 +510,17 @@ async function syncCsen() {
                     // ---- SCENARIO B1: ERA IN RENEWAL_SUBMITTED e ora ha tessera attiva ----
                     if (statoAttuale === 'RENEWAL_SUBMITTED' && tesseraAttiva && numeroCorrente) {
                         console.log(`   ✅ Rinnovo confermato da CSEN! Nuova tessera: ${numeroCorrente}`);
+                        const scadMiglioreB1 = scegliScadenzaMigliore(
+                            dataScadenzaIso,
+                            tess.data_richiesta_tesseramento,
+                            tess.livello_copertura,
+                            tess.data_scadenza_tessera
+                        );
                         await supabase.from('registro_tesserati').update({
                             numero_tessera_csen: numeroCorrente,
                             sync_csen_status: 'SYNCED',
                             sync_csen_log: `Rinnovo CSEN confermato - Tessera ${numeroCorrente} (anno ${annoScadenza})`,
-                            ...(dataScadenzaIso ? { data_scadenza_tessera: dataScadenzaIso } : {})
+                            ...(scadMiglioreB1 ? { data_scadenza_tessera: scadMiglioreB1 } : {})
                         }).eq('id_tesserato', tess.id_tesserato);
                         risultati.successi++;
                         continue;
@@ -612,11 +652,17 @@ async function syncCsen() {
                     } else if (tesseraAttiva && numeroCorrente) {
                         // ---- SCENARIO B3: TESSERA ATTIVA E VALIDA ----
                         console.log(`   ✅ Tessera CSEN attiva e valida: ${numeroCorrente} (scad. ${annoScadenza})`);
+                        const scadMiglioreB3 = scegliScadenzaMigliore(
+                            dataScadenzaIso,
+                            tess.data_richiesta_tesseramento,
+                            tess.livello_copertura,
+                            tess.data_scadenza_tessera
+                        );
                         await supabase.from('registro_tesserati').update({
                             numero_tessera_csen: numeroCorrente,
                             sync_csen_status: 'SYNCED',
                             sync_csen_log: `Tessera attiva confermata - N. ${numeroCorrente}`,
-                            ...(dataScadenzaIso ? { data_scadenza_tessera: dataScadenzaIso } : {})
+                            ...(scadMiglioreB3 ? { data_scadenza_tessera: scadMiglioreB3 } : {})
                         }).eq('id_tesserato', tess.id_tesserato);
                         risultati.successi++;
 

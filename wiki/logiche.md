@@ -53,10 +53,11 @@ graph TD
 Esistono tre figure distinte gestite dal portale: **Socio non tesserato**, **Socio e Tesserato** (le due posizioni seguono vie e scadenze indipendenti) e **Solo Tesserato** (la cui iscrizione all'associazione ha la medesima durata della tessera CSEN).
 
 ### 4.1. Durata Tessere CSEN (`registro_tesserati.data_scadenza_tessera`)
-Calcolata deterministicamente da `public.calcola_scadenza_tessera_csen(data_iscrizione, livello_copertura)` e allineata con la data reale letta dal portale CSEN via `scripts/csen_sync_active.js`:
+Calcolata deterministicamente da `public.calcola_scadenza_tessera_csen(data_iscrizione, livello_copertura)` e protetta da accorciamenti in `scripts/csen_sync_active.js`:
+*   **Qualsiasi tessera (`BASE`, `INTEGRATIVA_A`, `INTEGRATIVA_B`)** emessa tra `01/09/N` e `31/12/N`: scade il **`31/12/(N+1)`** (periodo omaggio CSEN fino a fine anno successivo).
 *   **Base Silver / Gold (`BASE`)** emesse tra `01/01/N` e `31/08/N`: scadono il `31/12/N`.
-*   **Base Silver / Gold (`BASE`)** emesse tra `01/09/N` e `31/12/N`: scadono il `31/12/(N+1)`.
-*   **Integrativa A e B (`INTEGRATIVA_A`, `INTEGRATIVA_B`)**: scadono **365 giorni** dopo la data di iscrizione/rinnovo.
+*   **Integrativa A e B (`INTEGRATIVA_A`, `INTEGRATIVA_B`)** emesse tra `01/01/N` e `31/08/N`: scadono **365 giorni** dopo la data di iscrizione/rinnovo.
+*   La sospensione per certificato medico scaduto (`stato_tesseramento = 'SOSPESO'`) blocca la partecipazione sportiva ma non altera la scadenza della tessera.
 
 ### 4.2. Status Socio & Morosità (`registro_soci`)
 *   L'iscrizione a Socio è **a tempo indeterminato**, ma la quota associativa annuale va saldata entro il **`31/12`** di ogni anno.

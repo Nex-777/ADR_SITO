@@ -29,13 +29,15 @@ function addDaysToIso(isoDate, days) {
 }
 
 function calcolaScadenzaTesseraCsen(dataIso, livelloCopertura) {
+    const [year, month] = dataIso.split('-').map(Number);
+    if (month >= 9) {
+        return `${year + 1}-12-31`;
+    }
     const livello = String(livelloCopertura || 'BASE').toUpperCase();
     if (livello === 'INTEGRATIVA_A' || livello === 'INTEGRATIVA_B') {
         return addDaysToIso(dataIso, 365);
     }
-    const [year, month] = dataIso.split('-').map(Number);
-    const scadYear = month >= 9 ? year + 1 : year;
-    return `${scadYear}-12-31`;
+    return `${year}-12-31`;
 }
 
 function pickLatestRecord(records, fallbackDateField = 'created_at') {

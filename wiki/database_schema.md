@@ -554,7 +554,7 @@ Introdotte con [migration_csen_policies_and_renewals_2027.sql](../supabase/migra
   - Aggiunte colonne `data_decadenza DATE` e `verbale_decadenza VARCHAR(50)` per storicizzare la decadenza per morosità senza eliminazione fisica dei record.
   - Rimossa policy permissiva legacy `self_insert_socio`.
 - **Funzioni SQL & RPC**:
-  - `public.calcola_scadenza_tessera_csen(p_data_iscrizione DATE, p_livello_copertura VARCHAR) RETURNS DATE` (`IMMUTABLE`): calcola `31/12/N` per `BASE` emesse `01/01–31/08`, `31/12/(N+1)` per `BASE` emesse `01/09–31/12`, e `+365 giorni` per `INTEGRATIVA_A`/`INTEGRATIVA_B`. Invocata automaticamente da `approva_tesserato()`.
+  - `public.calcola_scadenza_tessera_csen(p_data_iscrizione DATE, p_livello_copertura VARCHAR) RETURNS DATE` (`IMMUTABLE`): calcola `31/12/(N+1)` per **tutte** le tessere (`BASE`, `INTEGRATIVA_A`, `INTEGRATIVA_B`) emesse tra `01/09` e `31/12`; per le emissioni `01/01–31/08` calcola `31/12/N` (`BASE`) o `+365 giorni` (`INTEGRATIVA_A`/`INTEGRATIVA_B`). Aggiornata in [migration_csen_sept_rule_all_cards.sql](../supabase/migration_csen_sept_rule_all_cards.sql) ed invocata automaticamente da `approva_tesserato()`.
   - `public.dichiara_socio_decaduto(p_id_socio INTEGER, p_verbale_decadenza VARCHAR) RETURNS BOOLEAN` (`SECURITY DEFINER`): riservata a `presidente`, `vice_presidente` e `segretario`; verifica che il socio sia `ATTIVO` e con `quota_scadenza < CURRENT_DATE`, impostando `stato_socio = 'DECADUTO'`, `data_decadenza = CURRENT_DATE` e `verbale_decadenza`.
 
 ---
