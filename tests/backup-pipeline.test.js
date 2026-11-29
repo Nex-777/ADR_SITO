@@ -5,10 +5,11 @@ import {
     verifyTocTables,
     verifyBackupFreshness,
     verifyBackupSizeAnomaly,
+    verifyStorageManifest,
     CRITICAL_TABLES
 } from '../scripts/test_backup_restore.js';
 import { selectReleasesAndTagsToDelete } from '../scripts/cleanup_old_releases.js';
-import { listFilesRecursive } from '../scripts/backup_storage.js';
+import { listFilesRecursive, resolveSafeDestPath } from '../scripts/backup_storage.js';
 
 describe('🛡️ Backup Pipeline & Smoke Test Guardrails', () => {
     describe('1. TOC Parser & Table Integrity (verifyTocTables)', () => {
@@ -111,6 +112,36 @@ ${5000 + idx}; 0 ${4000 + idx} TABLE DATA public ${tbl} postgres
             expect(severeDrop.ok).toBe(false);
             expect(severeDrop.dropRatio).toBeGreaterThan(0.30);
         });
+
+        it('verifyStorageManifest valida manifest full e rifiuta ZIP incompleti o solo-manifest', () => {
+            const okRes = verifyStorageManifest(
+                { mode: 'full', total_files: 2 },
+                [
+                    'storage_monthly_export/',
+                    'storage_monthly_export/b/',
+                    'storage_monthly_export/b/a.pdf',
+                    'storage_monthly_export/b/c.pdf',
+                    'storage_monthly_export/backup_manifest.json'
+                ]
+            );
+            expect(okRes.ok).toBe(true);
+            expect(okRes.dataFiles).toBe(2);
+
+            const onlyManifest = verifyStorageManifest(
+                { mode: 'full', total_files: 0 },
+                ['storage_monthly_export/', 'storage_monthly_export/backup_manifest.json']
+            );
+            expect(onlyManifest.ok).toBe(false);
+
+            const mismatch = verifyStorageManifest(
+                { mode: 'full', total_files: 3 },
+                ['storage_monthly_export/b/a.pdf', 'storage_monthly_export/b/c.pdf', 'storage_monthly_export/backup_manifest.json']
+            );
+            expect(mismatch.ok).toBe(false);
+
+            const nullManifest = verifyStorageManifest(null, ['storage_monthly_export/b/a.pdf']);
+            expect(nullManifest.ok).toBe(false);
+        });
     });
 
     describe('3. Isolamento Retention & Pulizia Tag Orfani (cleanup_old_releases.js)', () => {
@@ -147,9 +178,45 @@ ${5000 + idx}; 0 ${4000 + idx} TABLE DATA public ${tbl} postgres
             expect(() => selectReleasesAndTagsToDelete([], [], '', 60)).toThrow();
             expect(() => selectReleasesAndTagsToDelete([], [], 'backup/', 0)).toThrow();
         });
+
+        it('protegge i tag delle release NON prerelease e non cancella alcun tag se keptReleases è vuoto (fail-safe)', () => {
+            const releases = [
+                { id: 1, tag_name: 'backup/2026-11-29', prerelease: true, published_at: '2026-11-29T08:00:00Z' },
+                { id: 2, tag_name: 'backup/2026-11-28', prerelease: true, published_at: '2026-11-28T08:00:00Z' },
+                { id: 3, tag_name: 'backup/2026-11-01', prerelease: false, published_at: '2026-11-01T08:00:00Z' }
+            ];
+            const tags = [
+                { name: 'backup/2026-11-29' },
+                { name: 'backup/2026-11-28' },
+                { name: 'backup/2026-11-01' }, // release promossa a normale: NON va cancellato
+                { name: 'backup/2026-09-25' }  // orfano
+            ];
+            const resProtected = selectReleasesAndTagsToDelete(releases, tags, 'backup/', 1);
+            expect(resProtected.releasesToDelete.map(r => r.tag_name)).toEqual(['backup/2026-11-28']);
+            expect(resProtected.tagsToDelete.map(t => t.name)).toEqual(['backup/2026-11-28', 'backup/2026-09-25']);
+            expect(resProtected.tagsToDelete.some(t => t.name === 'backup/2026-11-01')).toBe(false);
+
+            // Nessuna prerelease -> fail-safe, 0 tag cancellati
+            const resEmpty = selectReleasesAndTagsToDelete(
+                [{ id: 3, tag_name: 'backup/2026-11-01', prerelease: false }],
+                tags,
+                'backup/',
+                1
+            );
+            expect(resEmpty.keptReleases).toHaveLength(0);
+            expect(resEmpty.tagsToDelete).toHaveLength(0);
+        });
     });
 
-    describe('4. Paginazione Storage Backup (backup_storage.js)', () => {
+    describe('4. Paginazione & Path Traversal Guard (backup_storage.js)', () => {
+        it('resolveSafeDestPath accetta path validi e blocca tentativi di path traversal', () => {
+            const safe = resolveSafeDestPath('out', 'certificati_medici', 'uid/file.pdf');
+            expect(safe).toBe(path.resolve('out', 'certificati_medici', 'uid/file.pdf'));
+
+            expect(() => resolveSafeDestPath('out', 'certificati_medici', 'uid/../../../scripts/notify_alert.sh')).toThrow();
+            expect(() => resolveSafeDestPath('out', 'certificati_medici', '../x')).toThrow();
+        });
+
         it('pagina correttamente oltre 1000 elementi tramite offset incrementale', async () => {
             const page1 = Array.from({ length: 1000 }, (_, i) => ({
                 id: `id-${i}`,
@@ -198,6 +265,13 @@ ${5000 + idx}; 0 ${4000 + idx} TABLE DATA public ${tbl} postgres
         it('deve usare pg_restore versione 17 su Linux e verificare lo Storage con unzip -t', () => {
             expect(scriptContent).toMatch(/\/usr\/lib\/postgresql\/17\/bin\/pg_restore/);
             expect(scriptContent).toMatch(/unzip -t/);
+        });
+
+        it('scripts/backup_storage.js usa resolveSafeDestPath e package.json definisce security:check', () => {
+            const storageScript = fs.readFileSync(path.resolve('scripts/backup_storage.js'), 'utf8');
+            const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
+            expect(storageScript).toContain('resolveSafeDestPath');
+            expect(pkg.scripts).toHaveProperty('security:check');
         });
     });
 

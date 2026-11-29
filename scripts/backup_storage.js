@@ -38,6 +38,23 @@ function ensureDir(dirPath) {
 }
 
 /**
+ * Risolve in modo sicuro la destinazione su disco verificando che resti confinata
+ * dentro outDir (prevenzione path traversal da nomi file esterni).
+ */
+export function resolveSafeDestPath(outDir, bucketName, filePath) {
+  const outRoot = path.resolve(outDir);
+  const bucketRoot = path.resolve(outRoot, bucketName);
+  if (bucketRoot !== outRoot && !bucketRoot.startsWith(outRoot + path.sep)) {
+    throw new Error('Nome bucket non sicuro rilevato (path traversal)');
+  }
+  const dest = path.resolve(bucketRoot, filePath);
+  if (dest !== bucketRoot && !dest.startsWith(bucketRoot + path.sep)) {
+    throw new Error('Percorso non sicuro rilevato (path traversal)');
+  }
+  return dest;
+}
+
+/**
  * Lista ricorsivamente tutti i file in un bucket/cartella con paginazione completa (offset).
  * Supabase restituisce "cartelle" come oggetti con id=null — le attraversiamo.
  */
@@ -173,8 +190,10 @@ async function main() {
     console.log(`    File trovati: ${files.length}`);
     let bucketFilesCount = 0;
     let bucketBytes = 0;
+    let bucketErrors = 0;
 
-    for (const file of files) {
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
       const manifestKey = `${bucket.name}/${file.path}`;
       const existing = localManifest[manifestKey];
 
@@ -183,10 +202,10 @@ async function main() {
         continue;
       }
 
-      const destPath = path.join(outDir, bucket.name, file.path);
-      ensureDir(path.dirname(destPath));
-
       try {
+        const destPath = resolveSafeDestPath(outDir, bucket.name, file.path);
+        ensureDir(path.dirname(destPath));
+
         const buffer = await downloadWithRetry(supabase, bucket.name, file.path, 3);
         await fs.writeFile(destPath, buffer);
 
@@ -202,14 +221,22 @@ async function main() {
             downloaded_at: new Date().toISOString(),
             local_path: destPath,
           };
+          const label = existing ? '♻️  aggiornato' : '✅ nuovo';
+          console.log(`    ${label}: ${file.path} (${(buffer.length / 1024).toFixed(1)} KB)`);
         }
-
-        const label = isFull ? '✅ salvato' : (existing ? '♻️  aggiornato' : '✅ nuovo');
-        console.log(`    ${label}: ${file.path} (${(buffer.length / 1024).toFixed(1)} KB)`);
       } catch (err) {
         totalErrors++;
-        console.error(`    ❌ Errore scaricando ${file.path}: ${err.message}`);
+        bucketErrors++;
+        if (isFull) {
+          console.error(`    ❌ Errore file #${i + 1} nel bucket ${bucket.name}: ${err.message}`);
+        } else {
+          console.error(`    ❌ Errore scaricando ${file.path}: ${err.message}`);
+        }
       }
+    }
+
+    if (isFull) {
+      console.log(`📦 ${bucket.name}: ${bucketFilesCount}/${files.length} file, ${(bucketBytes / (1024 * 1024)).toFixed(2)} MB, ${bucketErrors} errori`);
     }
 
     bucketStats.push({

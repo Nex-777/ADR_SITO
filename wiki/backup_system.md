@@ -10,8 +10,8 @@ Il sistema di backup si articola su **due layer distinti**:
 
 | Layer | Cosa copre | Frequenza | Formato | Retention |
 |:---|:---|:---:|:---:|:---:|
-| **Database** | Schema `public` intero (Core + EPIKA + NESTORE) + Schema `auth` | Ogni notte 02:00 IT | `.dump.enc` AES-256 | 60 giorni |
-| **Storage** | Snapshot Completo di tutti i bucket (PDF certificati medici, ricevute, documenti + `backup_manifest.json`) | 1° di ogni mese | `.zip.enc` AES-256 | 12 mesi |
+| **Database** | Schema `public` intero (Core + EPIKA + NESTORE) + Schema `auth` | Ogni notte `01:00 UTC` (`02:00` IT CET / `03:00` IT CEST) | `.dump.enc` AES-256 | 60 giorni |
+| **Storage** | Snapshot Completo di tutti i bucket (PDF certificati medici, ricevute, documenti + `backup_manifest.json`) | 1° di ogni mese | `.zip.enc` AES-256 | 12 mesi (~300 MB/mese) |
 | **Storage locale** | Stessi file (download differenziale sul PC) | On-demand manuale | File raw | Illimitata |
 
 > **Nota importante**: I database di Adrenalina Core, EPIKA e NESTORE NON sono istanze separate. Risiedono tutti nello stesso schema `public` della stessa istanza PostgreSQL Supabase. Un singolo `pg_dump` cattura l'intero ecosistema in modo atomico.
@@ -23,7 +23,7 @@ Il sistema di backup si articola su **due layer distinti**:
 **File**: [`.github/workflows/backup_db.yml`](../.github/workflows/backup_db.yml)
 
 ### 2.1 Trigger
-- **Automatico**: ogni notte alle `01:00 UTC` (= `03:00 ora italiana CEST`), scaglionato dopo il CSEN sync delle 02:00 IT
+- **Automatico**: ogni notte alle `01:00 UTC` (`02:00` ora italiana CET in inverno / `03:00` CEST in estate), dopo il CSEN sync
 - **Manuale**: Actions → `🛡️ Backup Database Notturno` → `Run workflow`
 
 ### 2.2 Flusso di esecuzione
@@ -37,7 +37,8 @@ Il sistema di backup si articola su **due layer distinti**:
 5. Elimina dump in chiaro dalla memoria del runner
 6. Crea GitHub Release: tag backup/YYYY-MM-DD
 7. Allega .dump.enc come release asset
-8. cleanup_old_releases.js --prefix backup/ --keep 60 (elimina release + tag Git orfani > 60)
+8. cleanup_old_releases.js --prefix backup/ --keep 60
+   (elimina release + tag Git orfani > 60; protegge i tag di tutte le release esistenti e non cancella tag se non c'è alcuna prerelease da mantenere)
 ```
 
 ### 2.3 GitHub Secrets richiesti
@@ -66,13 +67,16 @@ GitHub → Repo `ADR_SITO` → **Releases** → Filtra per tag `backup/`
 1. ubuntu-24.04 runner + Node.js 22
 2. npm ci
 3. scripts/backup_storage.js --full --out ./storage_monthly_export
-   (paginazione completa offset illimitata, 3 retry, fail-closed, backup_manifest.json)
+   (paginazione offset illimitata, 3 retry, fail-closed, protezione path traversal,
+    log solo con totali per bucket senza PII/nomi file, genera backup_manifest.json)
 4. Crea storage_backup_YYYY-MM.zip
 5. Cifra con AES-256-CBC → storage_backup_YYYY-MM.zip.enc
 6. Elimina immediatamente ZIP e directory in chiaro ./storage_monthly_export
 7. GitHub Release: tag storage-backup/YYYY-MM (Snapshot Completo Autosufficiente)
-8. cleanup_old_releases.js --prefix storage-backup/ --keep 12 (elimina release + tag > 12 mesi)
+8. cleanup_old_releases.js --prefix storage-backup/ --keep 12
+   (protegge tutti i tag di release esistenti; fail-safe se nessuna prerelease è presente)
 ```
+> **Dato reale di riferimento**: il primo snapshot completo (`29/11/2026`) ha archiviato **845 file (~300 MB / 288.25 MB cifrati)** in ~16 minuti (timeout job 60 minuti). Con retention 12 mesi l'occupazione stimata su GitHub Releases è ~12 × 300 MB (~3.6 GB).
 
 ### 3.3 GitHub Secrets richiesti
 | Secret | Descrizione |
@@ -207,7 +211,7 @@ npm run test:backup -- --latest
 ```
 
 ### 8.2 Validazioni Eseguite dallo Script
-1. **Freshness & Size Anomaly (modalità `--latest`)**: verifica che l'ultima release DB abbia età `<= 48h` e non presenti un crollo anomalo di dimensione `> 30%` rispetto alla release immediatamente precedente.
+1. **Freshness & Size Anomaly (modalità `--latest`)**: calcola la freschezza dalla **data dell'asset** (`asset.updated_at`, con fallback su release): verifica `<= 48h` per il DB e un eventuale calo di dimensione `<= 30%` rispetto alla release immediatamente precedente.
 2. Decifra il file `.dump.enc` in directory temporanea `.tmp_smoke_test/` con OpenSSL (`-pass env:BACKUP_PASSPHRASE` e `-iter 100000`).
 3. Esegue `pg_restore --list` sul dump per ispezionare il catalogo TOC (Table of Contents) tramite [`verifyTocTables`](../scripts/test_backup_restore.js).
 4. Verifica obbligatoriamente entrambi gli schemi `public` e `auth`, e controlla in modo stretto (`TABLE` + `TABLE DATA`) tutte le **17 tabelle critiche**:
@@ -218,8 +222,8 @@ npm run test:backup -- --latest
    - `epika_profili`, `epika_gruppi_storici`
    - `nestore_pesi_misure`, `nestore_allenamenti`, `nestore_pasti`
    - `feedback_reports`
-5. **Smoke Test Storage Automatico (`--latest`)**: verifica freschezza (`<= 35 giorni`) dell'ultima release `storage-backup/`, decifra `.zip.enc` ed esegue un test non estrattivo di integrità CRC su tutti i file tramite `unzip -t` (senza mai scrivere file sanitari in chiaro su disco).
-6. Rimuove immediatamente l'intera directory temporanea `.tmp_smoke_test/` al termine della verifica.
+5. **Smoke Test Storage Automatico (`--latest`)**: verifica freschezza sulla **data dell'asset** (`<= 35 giorni`) e calo di dimensione (`<= 30%` se presente uno snapshot precedente); decifra `.zip.enc` scrivendo temporaneamente lo ZIP in `.tmp_smoke_test/` sul runner effimero per eseguire `unzip -t` (integrità CRC), `unzip -Z1` e `unzip -p "*backup_manifest.json"` — **nessun singolo file viene estratto** su disco — verificando tramite `verifyStorageManifest` che `mode === 'full'` e `total_files > 0` coincida esattamente con il numero di file nello ZIP.
+6. Rimuove immediatamente l'intera directory temporanea `.tmp_smoke_test/` nel blocco `finally` al termine della verifica.
 
 ### 8.3 Smoke Test Settimanale Automatico
 Ogni domenica alle `04:00 UTC` (`06:00 IT`), GitHub Actions scarica l'ultima release e valida la consistenza del catalogo. In caso di esito negativo o dump non leggibile, parte un'allerta immediata su Telegram ed Email.

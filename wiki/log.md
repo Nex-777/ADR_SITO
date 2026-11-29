@@ -2,6 +2,12 @@
 
 Chronological append-only record of ingestions, lint passes, and updates to the LLM Wiki.
 
+## [2026-11-29] security | Hardening audit backup A1–A6 (v1.06.46)
+- **A1 & A2 (`scripts/backup_storage.js`)**: introdotta la funzione esportata `resolveSafeDestPath` per bloccare tentativi di path traversal dentro `outDir`; in modalità CI `--full` rimossi tutti i percorsi/nomi file dai log (solo totali sintetici per bucket senza PII).
+- **A3 (`scripts/cleanup_old_releases.js`)**: estesa la protezione tag a tutte le release esistenti con quel prefisso (inclusi non-prerelease/draft) e introdotto fail-safe che non cancella alcun tag se `keptReleases.length === 0`.
+- **A4 & A5 (`scripts/test_backup_restore.js`)**: aggiunta `verifyStorageManifest` per validare in memoria (`unzip -Z1` e `unzip -p`) che `mode === 'full'` e `total_files > 0` coincidano esattamente con i file dati nello ZIP; aggiunto controllo variazione dimensione (`-30%`) su Storage e calcolo freschezza sulla data effettiva dell'asset (`asset.updated_at`).
+- **A6 (`package.json`, `wiki/backup_system.md`, `tests/backup-pipeline.test.js`)**: aggiunto script `security:check`, aggiornati orari CET/CEST, dati reali snapshot Storage, descrizione tecnica della decifratura in `.tmp_smoke_test/` e nuovi test unitari/statici di guardia.
+
 ## [2026-11-29] feat | Snapshot Completo Storage, Cleanup Nativo Release/Tag e Smoke Test Esteso (v1.06.45)
 - **Cleanup Nativo Release & Tag Orfani (`scripts/cleanup_old_releases.js`, `backup_db.yml`, `backup_storage_monthly.yml`)**:
   - Sostituita `dev-drprasad/delete-older-releases@v0.3.4` (che eliminava per errore le release `storage-backup/` a causa del pattern parziale `backup/` e accumulava tag Git orfani) con `scripts/cleanup_old_releases.js`: zero dipendenze esterne, isolamento stretto `startsWith(prefix)` e pulizia automatica sia delle release scadute sia dei tag Git orfani.

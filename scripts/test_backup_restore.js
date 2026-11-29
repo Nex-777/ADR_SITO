@@ -98,6 +98,40 @@ export function verifyBackupSizeAnomaly(currentBytes, previousBytes, maxDropRati
     };
 }
 
+/**
+ * Verifica che l'archivio ZIP Storage contenga un manifest full valido e che il numero
+ * di file dati effettivamente presenti nello ZIP coincida esattamente con total_files (> 0).
+ */
+export function verifyStorageManifest(manifest, zipEntries) {
+    const entries = Array.isArray(zipEntries) ? zipEntries : [];
+    const dataFiles = entries.filter(e => e && !e.endsWith('/') && !e.endsWith('backup_manifest.json'));
+
+    if (!manifest || typeof manifest !== 'object') {
+        return { ok: false, dataFiles: dataFiles.length, expected: undefined, reason: 'Manifest assente o non valido' };
+    }
+    if (manifest.mode !== 'full') {
+        return { ok: false, dataFiles: dataFiles.length, expected: manifest.total_files, reason: `Modalità manifest non valida: ${manifest.mode}` };
+    }
+    if (!Number.isInteger(manifest.total_files) || manifest.total_files <= 0) {
+        return { ok: false, dataFiles: dataFiles.length, expected: manifest.total_files, reason: `total_files non valido o <= 0 (${manifest.total_files})` };
+    }
+    if (dataFiles.length !== manifest.total_files) {
+        return {
+            ok: false,
+            dataFiles: dataFiles.length,
+            expected: manifest.total_files,
+            reason: `Conteggio file non coerente: attesi ${manifest.total_files}, trovati ${dataFiles.length}`
+        };
+    }
+
+    return {
+        ok: true,
+        dataFiles: dataFiles.length,
+        expected: manifest.total_files,
+        reason: null
+    };
+}
+
 async function fetchReleasesSorted(repo, token) {
     const headers = {
         'User-Agent': 'ADR-Backup-Smoke-Test',
@@ -187,16 +221,30 @@ async function verifyStorageBackup(repo, token, storageReleases, tempDir, passph
     const latestStorage = storageReleases[0];
     console.log(`📦 Release Storage trovata: ${latestStorage.tag_name} (${latestStorage.name})`);
 
-    const storageDate = latestStorage.published_at || latestStorage.created_at;
-    const freshness = verifyBackupFreshness(storageDate, 35 * 24);
-    if (!freshness.ok) {
-        throw new Error(`Backup Storage obsoleto: pubblicato ${freshness.ageHours.toFixed(1)}h fa (soglia max ${freshness.maxHours}h).`);
-    }
-    console.log(`🕒 Freschezza Storage OK: ${freshness.ageHours.toFixed(1)}h fa (max ${freshness.maxHours}h).`);
-
     const zipEncAsset = (latestStorage.assets || []).find(a => a.name.endsWith('.zip.enc'));
     if (!zipEncAsset) {
         throw new Error(`Nessun asset .zip.enc trovato nella release ${latestStorage.tag_name}.`);
+    }
+
+    const storageDate = zipEncAsset.updated_at || latestStorage.published_at || latestStorage.created_at;
+    const freshness = verifyBackupFreshness(storageDate, 35 * 24);
+    if (!freshness.ok) {
+        throw new Error(`Backup Storage obsoleto: asset aggiornato ${freshness.ageHours.toFixed(1)}h fa (soglia max ${freshness.maxHours}h).`);
+    }
+    console.log(`🕒 Freschezza Storage OK: ${freshness.ageHours.toFixed(1)}h fa (max ${freshness.maxHours}h, da data asset).`);
+
+    if (storageReleases.length >= 2) {
+        const prevAsset = (storageReleases[1].assets || []).find(a => a.name.endsWith('.zip.enc'));
+        const sizeCheck = verifyBackupSizeAnomaly(zipEncAsset.size, prevAsset?.size, 0.30);
+        if (!sizeCheck.ok) {
+            throw new Error(`Anomalia dimensione Storage: calo del ${(sizeCheck.dropRatio * 100).toFixed(1)}% rispetto a ${storageReleases[1].tag_name} (soglia max 30%).`);
+        }
+        if (!sizeCheck.skipped) {
+            const diffPct = ((zipEncAsset.size - prevAsset.size) / prevAsset.size * 100).toFixed(1);
+            console.log(`📏 Controllo dimensione Storage OK: ${(zipEncAsset.size / (1024 * 1024)).toFixed(2)} MB (variazione ${diffPct >= 0 ? '+' : ''}${diffPct}% rispetto a ${storageReleases[1].tag_name}).`);
+        }
+    } else {
+        console.log("ℹ️ Primo snapshot Storage disponibile, controllo variazione dimensione saltato.");
     }
 
     const encZipPath = await downloadReleaseAsset(repo, token, zipEncAsset, tempDir);
@@ -209,20 +257,39 @@ async function verifyStorageBackup(repo, token, storageReleases, tempDir, passph
     console.log(`🧪 Test integrità non-estrattivo archivio ZIP (unzip -t)...`);
     const testOutput = execSync(`unzip -t "${decZipPath}"`, {
         encoding: 'utf8',
-        maxBuffer: 20 * 1024 * 1024
+        maxBuffer: 50 * 1024 * 1024
     });
 
     if (!/No errors detected in compressed data/i.test(testOutput)) {
         throw new Error("unzip -t ha rilevato anomalie nell'archivio Storage.");
     }
 
-    const testedFiles = (testOutput.match(/testing:\s+.+?\s+OK/g) || []).length;
-    const hasManifest = /backup_manifest\.json/i.test(testOutput);
-    console.log(`✅ Integrità ZIP verificata: ${testedFiles} file testati con checksum CRC OK (backup_manifest.json: ${hasManifest ? 'SI' : 'NO'}).`);
+    const entries = execSync(`unzip -Z1 "${decZipPath}"`, {
+        encoding: 'utf8',
+        maxBuffer: 50 * 1024 * 1024
+    }).split('\n').map(s => s.trim()).filter(Boolean);
 
-    if (testedFiles === 0) {
-        throw new Error("L'archivio Storage non contiene alcun file.");
+    let manifest;
+    try {
+        const manifestRaw = execSync(`unzip -p "${decZipPath}" "*backup_manifest.json"`, {
+            encoding: 'utf8',
+            maxBuffer: 10 * 1024 * 1024
+        });
+        manifest = JSON.parse(manifestRaw);
+    } catch {
+        throw new Error("backup_manifest.json assente o illeggibile nell'archivio Storage.");
     }
+
+    const manifestCheck = verifyStorageManifest(manifest, entries);
+    if (!manifestCheck.ok) {
+        throw new Error(`Verifica manifest Storage fallita: ${manifestCheck.reason}`);
+    }
+
+    const manifestMb = typeof manifest.total_bytes === 'number'
+        ? `${(manifest.total_bytes / (1024 * 1024)).toFixed(2)} MB`
+        : 'N/D';
+    console.log(`✅ Integrità ZIP verificata (CRC OK).`);
+    console.log(`📄 Manifest OK: ${manifestCheck.expected} file attesi = ${manifestCheck.dataFiles} file nello ZIP (${manifestMb}).`);
 }
 
 async function main() {
@@ -265,16 +332,17 @@ async function main() {
             const latestDb = dbReleases[0];
             console.log(`📦 Release DB trovata: ${latestDb.tag_name} (${latestDb.name})`);
 
-            const freshness = verifyBackupFreshness(latestDb.published_at || latestDb.created_at, 48);
-            if (!freshness.ok) {
-                throw new Error(`Backup DB obsoleto: pubblicato ${freshness.ageHours.toFixed(1)}h fa (soglia max ${freshness.maxHours}h).`);
-            }
-            console.log(`🕒 Freschezza DB OK: ${freshness.ageHours.toFixed(1)}h fa (max 48h).`);
-
             const encAsset = (latestDb.assets || []).find(a => a.name.endsWith('.dump.enc'));
             if (!encAsset) {
                 throw new Error(`Nessun asset .dump.enc trovato nella release ${latestDb.tag_name}.`);
             }
+
+            const dbDate = encAsset.updated_at || latestDb.published_at || latestDb.created_at;
+            const freshness = verifyBackupFreshness(dbDate, 48);
+            if (!freshness.ok) {
+                throw new Error(`Backup DB obsoleto: asset aggiornato ${freshness.ageHours.toFixed(1)}h fa (soglia max ${freshness.maxHours}h).`);
+            }
+            console.log(`🕒 Freschezza DB OK: ${freshness.ageHours.toFixed(1)}h fa (max 48h, da data asset).`);
 
             if (dbReleases.length >= 2) {
                 const prevAsset = (dbReleases[1].assets || []).find(a => a.name.endsWith('.dump.enc'));

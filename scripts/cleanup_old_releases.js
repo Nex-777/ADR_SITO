@@ -20,8 +20,11 @@ export function selectReleasesAndTagsToDelete(releases, tags, prefix, keepCount)
         throw new Error(`keepCount non valido (${keepCount}): deve essere un intero >= 1.`);
     }
 
-    const matchingReleases = (releases || [])
-        .filter(r => r && r.prerelease === true && typeof r.tag_name === 'string' && r.tag_name.startsWith(prefix))
+    const matchingAll = (releases || [])
+        .filter(r => r && typeof r.tag_name === 'string' && r.tag_name.startsWith(prefix));
+
+    const matchingReleases = matchingAll
+        .filter(r => r.prerelease === true)
         .sort((a, b) => {
             const timeA = Date.parse(a.published_at || a.created_at || '') || 0;
             const timeB = Date.parse(b.published_at || b.created_at || '') || 0;
@@ -31,10 +34,19 @@ export function selectReleasesAndTagsToDelete(releases, tags, prefix, keepCount)
 
     const keptReleases = matchingReleases.slice(0, keepCount);
     const releasesToDelete = matchingReleases.slice(keepCount);
-    const keptTagNames = new Set(keptReleases.map(r => r.tag_name));
 
-    const tagsToDelete = (tags || [])
-        .filter(t => t && typeof t.name === 'string' && t.name.startsWith(prefix) && !keptTagNames.has(t.name));
+    // Protegge i tag di TUTTE le release esistenti con quel prefisso (inclusi non-prerelease/draft)
+    const deleteIds = new Set(releasesToDelete.map(r => r.id));
+    const protectedTagNames = new Set(
+        matchingAll.filter(r => !deleteIds.has(r.id)).map(r => r.tag_name)
+    );
+
+    // Fail-safe: se non risulta nessuna release prerelease da mantenere, non cancellare alcun tag
+    const tagsToDelete = keptReleases.length === 0
+        ? []
+        : (tags || []).filter(
+            t => t && typeof t.name === 'string' && t.name.startsWith(prefix) && !protectedTagNames.has(t.name)
+        );
 
     return {
         keptReleases,
@@ -103,6 +115,9 @@ async function main() {
 
     const { keptReleases, releasesToDelete, tagsToDelete } = selectReleasesAndTagsToDelete(releases, tags, prefix, keep);
 
+    if (keptReleases.length === 0) {
+        console.warn(`⚠️ Attenzione: nessuna prerelease trovata per prefix="${prefix}". Pulizia tag saltata per sicurezza (fail-safe).`);
+    }
     console.log(`📊 Stato: ${keptReleases.length} release mantenute | ${releasesToDelete.length} release da eliminare | ${tagsToDelete.length} tag da eliminare.`);
 
     let deletedReleases = 0;
