@@ -33,87 +33,15 @@ jobs:
           echo "SUPABASE_SERVICE_ROLE_KEY set: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY != '' }}"
           echo "BACKUP_PASSPHRASE set: ${{ secrets.BACKUP_PASSPHRASE != '' }}"
 
-      - name: Scarica file Storage del mese corrente
+      - name: Scarica snapshot completo Storage
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          BACKUP_MODE: monthly
         run: |
           MONTH=$(date +%Y-%m)
-          echo "📅 Backup mensile per il mese: ${MONTH}"
-
-          # Script inline che scarica tutti i file modificati nell'ultimo mese
-          node --input-type=module << 'EOF'
-          import { createClient } from '@supabase/supabase-js';
-          import fs from 'fs/promises';
-          import path from 'path';
-          import { existsSync, mkdirSync } from 'fs';
-
-          const supabase = createClient(
-            process.env.SUPABASE_URL,
-            process.env.SUPABASE_SERVICE_ROLE_KEY
-          );
-
-          const BACKUP_DIR = './storage_monthly_export';
-          const ONE_MONTH_AGO = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-
-          function ensureDir(p) {
-            if (!existsSync(p)) mkdirSync(p, { recursive: true });
-          }
-
-          async function listFilesRecursive(bucket, folder = '') {
-            const { data, error } = await supabase.storage
-              .from(bucket)
-              .list(folder, { limit: 1000, sortBy: { column: 'name', order: 'asc' } });
-            if (error || !data) return [];
-            const files = [];
-            for (const item of data) {
-              if (item.id === null) {
-                const sub = folder ? `${folder}/${item.name}` : item.name;
-                files.push(...await listFilesRecursive(bucket, sub));
-              } else {
-                const filePath = folder ? `${folder}/${item.name}` : item.name;
-                files.push({ path: filePath, updated_at: item.updated_at, size: item.metadata?.size ?? 0 });
-              }
-            }
-            return files;
-          }
-
-          const { data: buckets } = await supabase.storage.listBuckets();
-          if (!buckets || buckets.length === 0) {
-            console.log('Nessun bucket trovato.');
-            process.exit(0);
-          }
-
-          let total = 0;
-          for (const bucket of buckets) {
-            console.log(`\n📦 Bucket: ${bucket.name}`);
-            const files = await listFilesRecursive(bucket.name);
-
-            // Filtra solo file nuovi/modificati nell'ultimo mese
-            const recent = files.filter(f => f.updated_at && f.updated_at > ONE_MONTH_AGO);
-            console.log(`   File totali: ${files.length} | Recenti (ultimo mese): ${recent.length}`);
-
-            for (const file of recent) {
-              const destPath = path.join(BACKUP_DIR, bucket.name, file.path);
-              ensureDir(path.dirname(destPath));
-              const { data: blob, error: dlErr } = await supabase.storage.from(bucket.name).download(file.path);
-              if (dlErr) { console.warn(`   ❌ ${file.path}: ${dlErr.message}`); continue; }
-              await fs.writeFile(destPath, Buffer.from(await blob.arrayBuffer()));
-              total++;
-              console.log(`   ✅ ${file.path} (${(file.size/1024).toFixed(1)} KB)`);
-            }
-          }
-
-          console.log(`\n✅ Totale file scaricati: ${total}`);
-          if (total === 0) {
-            // Crea un file placeholder per non fallire il job se non ci sono nuovi file
-            ensureDir(BACKUP_DIR);
-            await fs.writeFile(path.join(BACKUP_DIR, 'no_new_files.txt'), `Nessun file nuovo nel mese corrente.\n`);
-          }
-          EOF
-
+          echo "📅 Snapshot completo Storage per il mese: ${MONTH}"
           echo "MONTH=${MONTH}" >> $GITHUB_ENV
+          node scripts/backup_storage.js --full --out ./storage_monthly_export
 
       - name: Crea archivio ZIP del backup Storage
         run: |
@@ -140,6 +68,8 @@ jobs:
 
           echo "✅ Cifratura completata: ${ENC_ZIP} ($(du -sh ${ENC_ZIP} | cut -f1))"
           rm -f "${{ env.ZIP_NAME }}"
+          rm -rf ./storage_monthly_export
+          echo "🗑️ File in chiaro e directory temporanea eliminati dal runner."
           echo "ENC_ZIP=${ENC_ZIP}" >> $GITHUB_ENV
 
       - name: Crea GitHub Release mensile e allega backup cifrato
@@ -150,8 +80,8 @@ jobs:
           body: |
             Backup mensile automatico dei file Supabase Storage (PDF certificati medici, ricevute, documenti).
 
-            **Contenuto**: File caricati o modificati nel mese di ${{ env.MONTH }}
-            **Bucket**: Tutti i bucket del progetto
+            **Contenuto**: Snapshot Completo Autosufficiente di tutti i bucket
+            **Bucket**: Tutti i bucket del progetto (con `backup_manifest.json`)
             **Formato**: ZIP cifrato con AES-256-CBC (PBKDF2, 100k iter)
             **Data generazione**: ${{ env.MONTH }}
 
@@ -163,14 +93,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Elimina release storage-backup più vecchie di 12 mesi
-        uses: dev-drprasad/delete-older-releases@v0.3.4
-        with:
-          keep_latest: 12
-          delete_tag_pattern: storage-backup/
-          delete_prerelease_only: true
+      - name: Elimina release e tag storage-backup più vecchi di 12 mesi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node scripts/cleanup_old_releases.js --prefix storage-backup/ --keep 12
 
       - name: 🚨 Notifica Fallimento (Telegram + Email)
         if: failure()

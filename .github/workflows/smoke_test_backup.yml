@@ -28,6 +28,12 @@ jobs:
       - name: Install dependencies
         run: npm ci || npm install
 
+      - name: Verifica tool di controllo (pg_restore 17, openssl, unzip)
+        run: |
+          /usr/lib/postgresql/17/bin/pg_restore --version
+          openssl version
+          unzip -v | head -n 1
+
       - name: Esegui Smoke Test su ultima release di backup
         env:
           BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}

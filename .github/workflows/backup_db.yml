@@ -23,6 +23,7 @@ jobs:
         run: |
           pg_dump --version
           openssl version
+          node --version
           echo "SUPABASE_DB_URL set: ${{ secrets.SUPABASE_DB_URL != '' }}"
           echo "BACKUP_PASSPHRASE set: ${{ secrets.BACKUP_PASSPHRASE != '' }}"
 
@@ -93,14 +94,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Elimina release backup più vecchie di 60 giorni
-        uses: dev-drprasad/delete-older-releases@v0.3.4
-        with:
-          keep_latest: 60
-          delete_tag_pattern: backup/
-          delete_prerelease_only: true
+      - name: Elimina release e tag backup più vecchi di 60 giorni
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node scripts/cleanup_old_releases.js --prefix backup/ --keep 60
 
       - name: 🚨 Notifica Fallimento (Telegram + Email)
         if: failure()

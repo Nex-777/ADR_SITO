@@ -10,8 +10,14 @@ export const CRITICAL_TABLES = [
     'utenti',
     'anagrafiche',
     'atti_adesione',
+    'registro_consensi',
+    'registro_soci',
+    'registro_tesserati',
+    'certificati_medici',
     'registro_approvazioni',
+    'safeguarding_nomine',
     'ricevute_pagamenti',
+    'bilanci',
     'epika_profili',
     'epika_gruppi_storici',
     'nestore_pesi_misure',
@@ -22,8 +28,8 @@ export const CRITICAL_TABLES = [
 
 /**
  * Analizza e valida rigorosamente la Table of Contents (TOC) di pg_restore.
- * Verifica che gli schemi attesi (public e auth) siano inclusi e che tutte
- * le tabelle critiche siano presenti con le loro definizioni o segmenti dati.
+ * Richiede obbligatoriamente BOTH schema (TABLE) AND data segment (TABLE DATA)
+ * per ciascuna tabella critica, oltre agli schemi public e auth.
  */
 export function verifyTocTables(tocOutput, criticalTables = CRITICAL_TABLES) {
     if (!tocOutput || typeof tocOutput !== 'string') {
@@ -33,32 +39,66 @@ export function verifyTocTables(tocOutput, criticalTables = CRITICAL_TABLES) {
     const lines = tocOutput.split('\n');
     const results = {
         totalItems: lines.length,
-        hasAuthSchema: lines.some(l => /SCHEMA\s+-\s+auth\b/i.test(l) || /auth\s+[a-z0-9_]+\s+[a-z0-9_]+/i.test(l)),
-        hasPublicSchema: lines.some(l => /SCHEMA\s+-\s+public\b/i.test(l) || /public\s+[a-z0-9_]+\s+[a-z0-9_]+/i.test(l)),
+        hasAuthSchema: lines.some(l => /SCHEMA\s+-\s+auth\b/i.test(l) || /\bTABLE\s+(DATA\s+)?auth\b/i.test(l)),
+        hasPublicSchema: lines.some(l => /SCHEMA\s+-\s+public\b/i.test(l) || /\bTABLE\s+(DATA\s+)?public\b/i.test(l)),
         verified: [],
-        missing: []
+        missing: [],
+        missingData: []
     };
 
     for (const tbl of criticalTables) {
-        // Match rigoroso sui formati standard TOC di pg_restore:
-        // Esempi:
-        // 3210; 0 123456 TABLE DATA public utenti postgres
-        // 1234; 1259 123455 TABLE public utenti postgres
         const hasData = lines.some(l => new RegExp(`\\bTABLE DATA public ${tbl}\\b`, 'i').test(l));
         const hasSchema = lines.some(l => new RegExp(`\\bTABLE public ${tbl}\\b`, 'i').test(l));
 
-        if (hasData || hasSchema) {
+        if (hasData && hasSchema) {
             results.verified.push({ table: tbl, hasData, hasSchema });
         } else {
             results.missing.push(tbl);
+            if (hasSchema && !hasData) {
+                results.missingData.push(tbl);
+            }
         }
     }
 
     return results;
 }
 
-async function getLatestReleaseAsset(repo, token) {
-    console.log(`🔍 Ricerca dell'ultima release di backup su GitHub (${repo})...`);
+/**
+ * Verifica che il backup non sia obsoleto rispetto alla soglia maxHours.
+ */
+export function verifyBackupFreshness(publishedAt, maxHours = 48, now = new Date()) {
+    if (!publishedAt) {
+        return { ok: false, ageHours: Infinity, maxHours, reason: 'Data di pubblicazione assente' };
+    }
+    const ts = Date.parse(publishedAt);
+    if (Number.isNaN(ts)) {
+        return { ok: false, ageHours: Infinity, maxHours, reason: `Data non valida: ${publishedAt}` };
+    }
+    const ageHours = (now.getTime() - ts) / (1000 * 60 * 60);
+    return {
+        ok: ageHours >= -1 && ageHours <= maxHours,
+        ageHours,
+        maxHours
+    };
+}
+
+/**
+ * Rileva crolli anomali nella dimensione del dump cifrato rispetto al backup precedente.
+ */
+export function verifyBackupSizeAnomaly(currentBytes, previousBytes, maxDropRatio = 0.30) {
+    if (!previousBytes || previousBytes <= 0) {
+        return { ok: true, skipped: true, dropRatio: 0, maxDropRatio };
+    }
+    const dropRatio = (previousBytes - currentBytes) / previousBytes;
+    return {
+        ok: dropRatio <= maxDropRatio,
+        skipped: false,
+        dropRatio,
+        maxDropRatio
+    };
+}
+
+async function fetchReleasesSorted(repo, token) {
     const headers = {
         'User-Agent': 'ADR-Backup-Smoke-Test',
         'Accept': 'application/vnd.github.v3+json'
@@ -67,27 +107,25 @@ async function getLatestReleaseAsset(repo, token) {
         headers['Authorization'] = `token ${token}`;
     }
 
-    const res = await fetch(`https://api.github.com/repos/${repo}/releases`, { headers });
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100`, { headers });
     if (!res.ok) {
         throw new Error(`GitHub API error (${res.status}): ${await res.text()}`);
     }
 
     const releases = await res.json();
-    const backupRelease = releases.find(r => r.tag_name && r.tag_name.startsWith('backup/'));
-    if (!backupRelease) {
-        throw new Error("Nessuna release con tag 'backup/' trovata nel repository.");
-    }
+    return [...releases].sort((a, b) => {
+        const tA = Date.parse(a.published_at || a.created_at || '') || 0;
+        const tB = Date.parse(b.published_at || b.created_at || '') || 0;
+        if (tB !== tA) return tB - tA;
+        return (b.tag_name || '').localeCompare(a.tag_name || '');
+    });
+}
 
-    console.log(`📦 Release trovata: ${backupRelease.tag_name} (${backupRelease.name})`);
-    const encAsset = backupRelease.assets.find(a => a.name.endsWith('.dump.enc'));
-    if (!encAsset) {
-        throw new Error(`Nessun asset .dump.enc trovato nella release ${backupRelease.tag_name}.`);
-    }
+async function downloadReleaseAsset(repo, token, asset, destDir) {
+    const downloadPath = path.join(destDir, asset.name);
+    console.log(`⬇️ Scaricamento asset: ${asset.name} (${(asset.size / 1024).toFixed(1)} KB)...`);
 
-    const downloadPath = path.join(process.cwd(), encAsset.name);
-    console.log(`⬇️ Scaricamento asset: ${encAsset.name} (${(encAsset.size / 1024).toFixed(1)} KB)...`);
-
-    const assetApiUrl = `https://api.github.com/repos/${repo}/releases/assets/${encAsset.id}`;
+    const assetApiUrl = `https://api.github.com/repos/${repo}/releases/assets/${asset.id}`;
     const assetHeaders = {
         'User-Agent': 'ADR-Backup-Smoke-Test',
         'Accept': 'application/octet-stream'
@@ -122,7 +160,69 @@ async function getLatestReleaseAsset(repo, token) {
     const buffer = Buffer.from(await assetRes.arrayBuffer());
     fs.writeFileSync(downloadPath, buffer);
     console.log(`✅ File scaricato in: ${downloadPath}`);
-    return { filePath: downloadPath, isTempDownload: true };
+    return downloadPath;
+}
+
+function decryptWithOpenSsl(encPath, outPath, passphrase) {
+    execSync(
+        `openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -d -in "${encPath}" -out "${outPath}" -pass env:BACKUP_PASSPHRASE`,
+        {
+            stdio: 'pipe',
+            env: { ...process.env, BACKUP_PASSPHRASE: passphrase }
+        }
+    );
+    const stat = fs.statSync(outPath);
+    if (stat.size === 0) {
+        throw new Error("Il file decifrato ha dimensione 0 bytes (passphrase errata o file corrotto).");
+    }
+    return stat.size;
+}
+
+async function verifyStorageBackup(repo, token, storageReleases, tempDir, passphrase) {
+    console.log("\n🗄️ === SMOKE TEST STORAGE BACKUP ===");
+    if (storageReleases.length === 0) {
+        throw new Error("Nessuna release con tag 'storage-backup/' trovata nel repository.");
+    }
+
+    const latestStorage = storageReleases[0];
+    console.log(`📦 Release Storage trovata: ${latestStorage.tag_name} (${latestStorage.name})`);
+
+    const storageDate = latestStorage.published_at || latestStorage.created_at;
+    const freshness = verifyBackupFreshness(storageDate, 35 * 24);
+    if (!freshness.ok) {
+        throw new Error(`Backup Storage obsoleto: pubblicato ${freshness.ageHours.toFixed(1)}h fa (soglia max ${freshness.maxHours}h).`);
+    }
+    console.log(`🕒 Freschezza Storage OK: ${freshness.ageHours.toFixed(1)}h fa (max ${freshness.maxHours}h).`);
+
+    const zipEncAsset = (latestStorage.assets || []).find(a => a.name.endsWith('.zip.enc'));
+    if (!zipEncAsset) {
+        throw new Error(`Nessun asset .zip.enc trovato nella release ${latestStorage.tag_name}.`);
+    }
+
+    const encZipPath = await downloadReleaseAsset(repo, token, zipEncAsset, tempDir);
+    const decZipPath = path.join(tempDir, 'smoke_test_storage.zip');
+
+    console.log(`🔓 Decifratura Storage AES-256-CBC (PBKDF2, 100k iter)...`);
+    const decSize = decryptWithOpenSsl(encZipPath, decZipPath, passphrase);
+    console.log(`✅ Decifratura Storage riuscita! Dimensione ZIP: ${(decSize / (1024 * 1024)).toFixed(2)} MB`);
+
+    console.log(`🧪 Test integrità non-estrattivo archivio ZIP (unzip -t)...`);
+    const testOutput = execSync(`unzip -t "${decZipPath}"`, {
+        encoding: 'utf8',
+        maxBuffer: 20 * 1024 * 1024
+    });
+
+    if (!/No errors detected in compressed data/i.test(testOutput)) {
+        throw new Error("unzip -t ha rilevato anomalie nell'archivio Storage.");
+    }
+
+    const testedFiles = (testOutput.match(/testing:\s+.+?\s+OK/g) || []).length;
+    const hasManifest = /backup_manifest\.json/i.test(testOutput);
+    console.log(`✅ Integrità ZIP verificata: ${testedFiles} file testati con checksum CRC OK (backup_manifest.json: ${hasManifest ? 'SI' : 'NO'}).`);
+
+    if (testedFiles === 0) {
+        throw new Error("L'archivio Storage non contiene alcun file.");
+    }
 }
 
 async function main() {
@@ -134,52 +234,80 @@ async function main() {
         process.exit(1);
     }
 
-    let encDumpPath = null;
-    let shouldCleanupEnc = false;
-
-    // 1. Controlla se passato come argomento
-    if (process.argv[2] && fs.existsSync(process.argv[2])) {
-        encDumpPath = path.resolve(process.argv[2]);
-        console.log(`📂 Utilizzo file specificato come argomento: ${encDumpPath}`);
-    } else {
-        // 2. Cerca file locale nel root dir
-        const localFiles = fs.readdirSync(process.cwd()).filter(f => f.startsWith('backup_') && f.endsWith('.dump.enc'));
-        if (localFiles.length > 0) {
-            localFiles.sort().reverse();
-            encDumpPath = path.resolve(localFiles[0]);
-            console.log(`📂 Utilizzo dump cifrato locale più recente: ${encDumpPath}`);
-        } else {
-            // 3. Scarica da GitHub Releases
-            const repo = process.env.GITHUB_REPOSITORY || 'Nex-777/ADR_SITO';
-            const token = process.env.GITHUB_TOKEN || process.env.GITHUB_TOKEN_REPO;
-            const res = await getLatestReleaseAsset(repo, token);
-            encDumpPath = res.filePath;
-            shouldCleanupEnc = res.isTempDownload;
-        }
-    }
+    const args = process.argv.slice(2);
+    const isLatestMode = args.includes('--latest');
+    const explicitFileArg = args.find(a => !a.startsWith('--'));
 
     const tempDir = path.join(process.cwd(), '.tmp_smoke_test');
     if (!fs.existsSync(tempDir)) {
-        fs.mkdirSync(tempDir);
+        fs.mkdirSync(tempDir, { recursive: true });
     }
 
     const decDumpPath = path.join(tempDir, 'smoke_test.dump');
 
     try {
-        console.log(`\n🔓 Decifratura AES-256-CBC (PBKDF2, 100k iter)...`);
-        execSync(
-            `openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -d -in "${encDumpPath}" -out "${decDumpPath}" -pass env:BACKUP_PASSPHRASE`,
-            {
-                stdio: 'pipe',
-                env: { ...process.env, BACKUP_PASSPHRASE: passphrase }
-            }
-        );
+        let encDumpPath = null;
+        let storageReleases = [];
+        const repo = process.env.GITHUB_REPOSITORY || 'Nex-777/ADR_SITO';
+        const token = process.env.GITHUB_TOKEN || process.env.GITHUB_TOKEN_REPO;
 
-        const stat = fs.statSync(decDumpPath);
-        if (stat.size === 0) {
-            throw new Error("Il file decifrato ha dimensione 0 bytes (passphrase errata o file corrotto).");
+        // Priorità 1: --latest scarica sempre da GitHub (ignora eventuali file locali obsoleti)
+        if (isLatestMode) {
+            console.log(`🔍 Ricerca delle ultime release di backup su GitHub (${repo})...`);
+            const allReleases = await fetchReleasesSorted(repo, token);
+            const dbReleases = allReleases.filter(r => r.tag_name && r.tag_name.startsWith('backup/'));
+            storageReleases = allReleases.filter(r => r.tag_name && r.tag_name.startsWith('storage-backup/'));
+
+            if (dbReleases.length === 0) {
+                throw new Error("Nessuna release con tag 'backup/' trovata nel repository.");
+            }
+
+            const latestDb = dbReleases[0];
+            console.log(`📦 Release DB trovata: ${latestDb.tag_name} (${latestDb.name})`);
+
+            const freshness = verifyBackupFreshness(latestDb.published_at || latestDb.created_at, 48);
+            if (!freshness.ok) {
+                throw new Error(`Backup DB obsoleto: pubblicato ${freshness.ageHours.toFixed(1)}h fa (soglia max ${freshness.maxHours}h).`);
+            }
+            console.log(`🕒 Freschezza DB OK: ${freshness.ageHours.toFixed(1)}h fa (max 48h).`);
+
+            const encAsset = (latestDb.assets || []).find(a => a.name.endsWith('.dump.enc'));
+            if (!encAsset) {
+                throw new Error(`Nessun asset .dump.enc trovato nella release ${latestDb.tag_name}.`);
+            }
+
+            if (dbReleases.length >= 2) {
+                const prevAsset = (dbReleases[1].assets || []).find(a => a.name.endsWith('.dump.enc'));
+                const sizeCheck = verifyBackupSizeAnomaly(encAsset.size, prevAsset?.size, 0.30);
+                if (!sizeCheck.ok) {
+                    throw new Error(`Anomalia dimensione dump: calo del ${(sizeCheck.dropRatio * 100).toFixed(1)}% rispetto a ${dbReleases[1].tag_name} (soglia max 30%).`);
+                }
+                if (!sizeCheck.skipped) {
+                    const diffPct = ((encAsset.size - prevAsset.size) / prevAsset.size * 100).toFixed(1);
+                    console.log(`📏 Controllo dimensione OK: ${(encAsset.size / 1024).toFixed(1)} KB (variazione ${diffPct >= 0 ? '+' : ''}${diffPct}% rispetto a ${dbReleases[1].tag_name}).`);
+                }
+            }
+
+            encDumpPath = await downloadReleaseAsset(repo, token, encAsset, tempDir);
+        } else if (explicitFileArg && fs.existsSync(explicitFileArg)) {
+            // Priorità 2: file esplicito da CLI
+            encDumpPath = path.resolve(explicitFileArg);
+            console.log(`📂 Utilizzo file specificato come argomento: ${encDumpPath}`);
+        } else {
+            // Priorità 3: file locale più recente nella root
+            const localFiles = fs.readdirSync(process.cwd()).filter(f => f.startsWith('backup_') && f.endsWith('.dump.enc'));
+            if (localFiles.length > 0) {
+                localFiles.sort().reverse();
+                encDumpPath = path.resolve(localFiles[0]);
+                console.log(`📂 Utilizzo dump cifrato locale più recente: ${encDumpPath}`);
+            } else {
+                throw new Error("Specificare un file .dump.enc valido oppure eseguire con --latest.");
+            }
         }
-        console.log(`✅ Decifratura completata con successo! Dimensione dump: ${(stat.size / 1024).toFixed(1)} KB`);
+
+        console.log(`\n🔓 Decifratura DB AES-256-CBC (PBKDF2, 100k iter)...`);
+        const decBytes = decryptWithOpenSsl(encDumpPath, decDumpPath, passphrase);
+        console.log(`✅ Decifratura DB completata con successo! Dimensione dump: ${(decBytes / 1024).toFixed(1)} KB`);
 
         console.log(`\n📋 Verifica integrità formato pg_dump (TOC Table of Contents)...`);
         const pgRestoreCmd = process.platform === 'linux' ? '/usr/lib/postgresql/17/bin/pg_restore' : 'pg_restore';
@@ -189,38 +317,39 @@ async function main() {
         });
         console.log(`✅ ${pgRestoreCmd} --list ha completato la scansione della TOC (${tocOutput.split('\n').length} elementi rilevati).`);
 
-        console.log(`\n🔍 Controllo presenza tabelle critiche nella TOC del dump:`);
+        console.log(`\n🔍 Controllo stretto schemi e ${CRITICAL_TABLES.length} tabelle critiche [SCHEMA + DATA]:`);
         const report = verifyTocTables(tocOutput, CRITICAL_TABLES);
 
         for (const item of report.verified) {
-            const dataTag = item.hasData ? '[DATA]' : '[SCHEMA ONLY]';
-            console.log(`  ✓ Tabella '${item.table}' presente ${dataTag}`);
+            console.log(`  ✓ Tabella '${item.table}' presente [SCHEMA + DATA]`);
+        }
+
+        if (!report.hasPublicSchema || !report.hasAuthSchema) {
+            throw new Error(`Schemi obbligatori mancanti nella TOC (public=${report.hasPublicSchema}, auth=${report.hasAuthSchema}).`);
         }
 
         if (report.missing.length > 0) {
             for (const missing of report.missing) {
-                console.log(`  ❌ Tabella '${missing}' ASSENTE`);
+                const reason = report.missingData.includes(missing) ? 'SOLO SCHEMA SENZA DATA' : 'ASSENTE';
+                console.log(`  ❌ Tabella '${missing}' ${reason}`);
             }
-            throw new Error(`Controllo integrità fallito: ${report.missing.length} tabelle critiche mancanti (${report.missing.join(', ')}).`);
+            throw new Error(`Controllo integrità DB fallito: ${report.missing.length} tabelle critiche non valide (${report.missing.join(', ')}).`);
         }
 
-        console.log(`\n📊 Schemi archiviati: public=${report.hasPublicSchema ? 'SI' : 'NO'}, auth=${report.hasAuthSchema ? 'SI' : 'NO'}`);
-        console.log("\n🎉 TUTTE LE TABELLE CRITICHE SONO STATE IDENTIFICATE CON SUCCESSO.");
-        console.log("🛡️ SMOKE TEST COMPLETATO CON SUCCESSO — BACKUP VALIDO E RIPRISTINABILE.");
+        console.log(`\n📊 Schemi archiviati: public=SI, auth=SI`);
+        console.log(`🎉 TUTTE LE ${CRITICAL_TABLES.length} TABELLE CRITICHE VERIFICATE CON SUCCESSO [SCHEMA + DATA].`);
 
+        if (isLatestMode) {
+            await verifyStorageBackup(repo, token, storageReleases, tempDir, passphrase);
+        }
+
+        console.log("\n🛡️ SMOKE TEST COMPLETO SUPERATO — DATABASE E STORAGE VALIDI E RIPRISTINABILI.");
     } catch (err) {
         console.error("\n❌ SMOKE TEST FALLITO:", err.message);
         process.exitCode = 1;
     } finally {
-        // Cleanup file temporanei
-        if (fs.existsSync(decDumpPath)) {
-            try { fs.unlinkSync(decDumpPath); } catch (_) {}
-        }
         if (fs.existsSync(tempDir)) {
-            try { fs.rmdirSync(tempDir); } catch (_) {}
-        }
-        if (shouldCleanupEnc && encDumpPath && fs.existsSync(encDumpPath)) {
-            try { fs.unlinkSync(encDumpPath); } catch (_) {}
+            try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
         }
     }
 }

@@ -11,7 +11,7 @@ Il sistema di backup si articola su **due layer distinti**:
 | Layer | Cosa copre | Frequenza | Formato | Retention |
 |:---|:---|:---:|:---:|:---:|
 | **Database** | Schema `public` intero (Core + EPIKA + NESTORE) + Schema `auth` | Ogni notte 02:00 IT | `.dump.enc` AES-256 | 60 giorni |
-| **Storage** | PDF certificati medici, ricevute, documenti | 1° di ogni mese | `.zip.enc` AES-256 | 12 mesi |
+| **Storage** | Snapshot Completo di tutti i bucket (PDF certificati medici, ricevute, documenti + `backup_manifest.json`) | 1° di ogni mese | `.zip.enc` AES-256 | 12 mesi |
 | **Storage locale** | Stessi file (download differenziale sul PC) | On-demand manuale | File raw | Illimitata |
 
 > **Nota importante**: I database di Adrenalina Core, EPIKA e NESTORE NON sono istanze separate. Risiedono tutti nello stesso schema `public` della stessa istanza PostgreSQL Supabase. Un singolo `pg_dump` cattura l'intero ecosistema in modo atomico.
@@ -28,16 +28,16 @@ Il sistema di backup si articola su **due layer distinti**:
 
 ### 2.2 Flusso di esecuzione
 ```
-1. ubuntu-latest runner
-2. Installa postgresql-client-17 (pg_dump)
-3. pg_dump su Session Pooler Supabase (porta 5432)
+1. ubuntu-24.04 runner
+2. Composite Action ./.github/actions/setup-pg17 (postgresql-client-17)
+3. pg_dump su Session Pooler Supabase (porta 5432, SUPABASE_DB_URL in env:)
    → backup_YYYY-MM-DD.dump (formato custom, compresso)
 4. openssl enc -aes-256-cbc -pbkdf2 -iter 100000
    → backup_YYYY-MM-DD.dump.enc (cifrato con BACKUP_PASSPHRASE)
 5. Elimina dump in chiaro dalla memoria del runner
 6. Crea GitHub Release: tag backup/YYYY-MM-DD
 7. Allega .dump.enc come release asset
-8. Elimina release backup/ più vecchie di 60 giorni
+8. cleanup_old_releases.js --prefix backup/ --keep 60 (elimina release + tag Git orfani > 60)
 ```
 
 ### 2.3 GitHub Secrets richiesti
@@ -63,14 +63,15 @@ GitHub → Repo `ADR_SITO` → **Releases** → Filtra per tag `backup/`
 
 ### 3.2 Flusso di esecuzione
 ```
-1. ubuntu-latest runner + Node.js 22
+1. ubuntu-24.04 runner + Node.js 22
 2. npm ci
-3. Lista tutti i bucket Supabase Storage
-4. Scarica file nuovi/modificati nell'ultimo mese (filtro updated_at)
-5. Crea storage_backup_YYYY-MM.zip
-6. Cifra con AES-256-CBC → storage_backup_YYYY-MM.zip.enc
-7. GitHub Release: tag storage-backup/YYYY-MM
-8. Elimina release storage-backup/ più vecchie di 12 mesi
+3. scripts/backup_storage.js --full --out ./storage_monthly_export
+   (paginazione completa offset illimitata, 3 retry, fail-closed, backup_manifest.json)
+4. Crea storage_backup_YYYY-MM.zip
+5. Cifra con AES-256-CBC → storage_backup_YYYY-MM.zip.enc
+6. Elimina immediatamente ZIP e directory in chiaro ./storage_monthly_export
+7. GitHub Release: tag storage-backup/YYYY-MM (Snapshot Completo Autosufficiente)
+8. cleanup_old_releases.js --prefix storage-backup/ --keep 12 (elimina release + tag > 12 mesi)
 ```
 
 ### 3.3 GitHub Secrets richiesti
@@ -206,15 +207,19 @@ npm run test:backup -- --latest
 ```
 
 ### 8.2 Validazioni Eseguite dallo Script
-1. Decifra il file `.dump.enc` in memoria temporanea con OpenSSL (`-pass env:BACKUP_PASSPHRASE` e `-iter 100000`).
-2. Esegue `pg_restore --list` sul dump per ispezionare il catalogo TOC (Table of Contents) tramite la funzione esportabile `verifyTocTables`.
-3. Verifica la presenza degli schemi `public` e `auth`, e controlla tassativamente le 11 tabelle critiche:
-   - `utenti`, `anagrafiche`, `atti_adesione`
-   - `registro_approvazioni`, `ricevute_pagamenti`
+1. **Freshness & Size Anomaly (modalità `--latest`)**: verifica che l'ultima release DB abbia età `<= 48h` e non presenti un crollo anomalo di dimensione `> 30%` rispetto alla release immediatamente precedente.
+2. Decifra il file `.dump.enc` in directory temporanea `.tmp_smoke_test/` con OpenSSL (`-pass env:BACKUP_PASSPHRASE` e `-iter 100000`).
+3. Esegue `pg_restore --list` sul dump per ispezionare il catalogo TOC (Table of Contents) tramite [`verifyTocTables`](../scripts/test_backup_restore.js).
+4. Verifica obbligatoriamente entrambi gli schemi `public` e `auth`, e controlla in modo stretto (`TABLE` + `TABLE DATA`) tutte le **17 tabelle critiche**:
+   - `utenti`, `anagrafiche`, `atti_adesione`, `registro_consensi`
+   - `registro_soci`, `registro_tesserati`, `certificati_medici`
+   - `registro_approvazioni`, `safeguarding_nomine`
+   - `ricevute_pagamenti`, `bilanci`
    - `epika_profili`, `epika_gruppi_storici`
    - `nestore_pesi_misure`, `nestore_allenamenti`, `nestore_pasti`
    - `feedback_reports`
-4. Rimuove immediatamente il dump in chiaro e le cartelle temporanee `.tmp_smoke_test/` al termine della verifica.
+5. **Smoke Test Storage Automatico (`--latest`)**: verifica freschezza (`<= 35 giorni`) dell'ultima release `storage-backup/`, decifra `.zip.enc` ed esegue un test non estrattivo di integrità CRC su tutti i file tramite `unzip -t` (senza mai scrivere file sanitari in chiaro su disco).
+6. Rimuove immediatamente l'intera directory temporanea `.tmp_smoke_test/` al termine della verifica.
 
 ### 8.3 Smoke Test Settimanale Automatico
 Ogni domenica alle `04:00 UTC` (`06:00 IT`), GitHub Actions scarica l'ultima release e valida la consistenza del catalogo. In caso di esito negativo o dump non leggibile, parte un'allerta immediata su Telegram ed Email.

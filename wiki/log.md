@@ -2,6 +2,16 @@
 
 Chronological append-only record of ingestions, lint passes, and updates to the LLM Wiki.
 
+## [2026-11-29] feat | Snapshot Completo Storage, Cleanup Nativo Release/Tag e Smoke Test Esteso (v1.06.45)
+- **Cleanup Nativo Release & Tag Orfani (`scripts/cleanup_old_releases.js`, `backup_db.yml`, `backup_storage_monthly.yml`)**:
+  - Sostituita `dev-drprasad/delete-older-releases@v0.3.4` (che eliminava per errore le release `storage-backup/` a causa del pattern parziale `backup/` e accumulava tag Git orfani) con `scripts/cleanup_old_releases.js`: zero dipendenze esterne, isolamento stretto `startsWith(prefix)` e pulizia automatica sia delle release scadute sia dei tag Git orfani.
+- **Snapshot Completo & Paginato Storage (`scripts/backup_storage.js`, `backup_storage_monthly.yml`)**:
+  - Implementata paginazione `offset` illimitata in `listFilesRecursive`, retry su download (3 tentativi) e modalità CI `--full --out` fail-closed con generazione di `backup_manifest.json` e cancellazione immediata di `./storage_monthly_export` prima dell'upload.
+- **Smoke Test Potenziato DB + Storage (`scripts/test_backup_restore.js`, `smoke_test_backup.yml`, `tests/backup-pipeline.test.js`)**:
+  - Estesa la copertura a **17 tabelle critiche** (aggiunte `safeguarding_nomine`, `registro_consensi`, `registro_soci`, `registro_tesserati`, `certificati_medici`, `bilanci`) con controllo stretto `TABLE + TABLE DATA`.
+  - Aggiunti freshness check (`<= 48h` DB, `<= 35gg` Storage), size-drop anomaly check (`<= 30%`), priorità corretta `--latest` e test non-estrattivo `unzip -t` sull'ultima release Storage.
+  - Aggiornata la suite `tests/backup-pipeline.test.js` e la documentazione [`wiki/backup_system.md`](backup_system.md).
+
 ## [2026-11-29] bugfix | Estensione Regola CSEN 01/09-31/12 -> 31/12/(N+1) a Tutte le Tessere (v1.06.44)
 - Database (supabase/migration_csen_sept_rule_all_cards.sql): aggiornata calcola_scadenza_tessera_csen per applicare la scadenza 31/12/(N+1) a tutte le tessere (BASE, INTEGRATIVA_A, INTEGRATIVA_B) emesse dal 01/09 al 31/12; ricalcolati i 12 iscritti 01/09/2025-31/12/2025 al 2026-12-31 (preservando i SOSPESO per certificato medico) e ripristinati ad ATTIVO Eleonora Filipponi e Federica Farcomeni.
 - Backend, UI e Bot CSEN (api/create-checkout-session.js, portal/dashboard.js, scripts/csen_sync_active.js): allineate calcolaScadenzaTesseraCsen e calcolaScadenzaTesseraCsenClient; protetto csen_sync_active.js con scegliScadenzaMigliore affinche la data letta sul portale CSEN non accorci mai la scadenza rispetto alla regola 01/09-31/12.
