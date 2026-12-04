@@ -5,6 +5,7 @@
 WORKFLOW_NAME="${1:-Workflow Sconosciuto}"
 STATUS="${2:-failure}"
 RUN_URL="${3:-https://github.com/Nex-777/ADR_SITO/actions}"
+DETAIL_MSG="${4:-}"
 TIMESTAMP=$(date -u "+%Y-%m-%d %H:%M:%S UTC")
 
 echo "📢 [ALERT] Avvio procedura di notifica allerta: ${WORKFLOW_NAME} (${STATUS})"
@@ -15,10 +16,12 @@ echo "📢 [ALERT] Avvio procedura di notifica allerta: ${WORKFLOW_NAME} (${STAT
 if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
   echo "📱 Invio messaggio Telegram..."
   
-  TG_JSON=$(WORKFLOW_NAME="$WORKFLOW_NAME" RUN_URL="$RUN_URL" TIMESTAMP="$TIMESTAMP" TELEGRAM_CHAT_ID="$TELEGRAM_CHAT_ID" node -e '
+  TG_JSON=$(WORKFLOW_NAME="$WORKFLOW_NAME" RUN_URL="$RUN_URL" DETAIL_MSG="$DETAIL_MSG" TIMESTAMP="$TIMESTAMP" TELEGRAM_CHAT_ID="$TELEGRAM_CHAT_ID" node -e '
+    const detailLine = process.env.DETAIL_MSG ? `*Dettaglio:* ${process.env.DETAIL_MSG}\n` : "";
     const text = `🚨 *ALLERTA SISTEMA ADR_SITO* 🚨\n\n` +
       `*Workflow:* ${process.env.WORKFLOW_NAME}\n` +
       `*Stato:* FALLITO ❌\n` +
+      detailLine +
       `*Data/Ora:* ${process.env.TIMESTAMP}\n` +
       `*Log:* [Apri esecuzione GitHub Actions](${process.env.RUN_URL})\n\n` +
       `⚠️ Verificare i log per prevenire disallineamenti di dati o coperture mancanti.`;
@@ -53,17 +56,22 @@ fi
 if [ -n "$RESEND_API_KEY" ] && [ -n "$ALERT_EMAIL_TO" ]; then
   echo "📧 Invio email di allerta a ${ALERT_EMAIL_TO}..."
 
-  EMAIL_JSON=$(WORKFLOW_NAME="$WORKFLOW_NAME" RUN_URL="$RUN_URL" TIMESTAMP="$TIMESTAMP" ALERT_EMAIL_TO="$ALERT_EMAIL_TO" node -e '
+  EMAIL_JSON=$(WORKFLOW_NAME="$WORKFLOW_NAME" RUN_URL="$RUN_URL" DETAIL_MSG="$DETAIL_MSG" TIMESTAMP="$TIMESTAMP" ALERT_EMAIL_TO="$ALERT_EMAIL_TO" node -e '
+    const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const detailHtml = process.env.DETAIL_MSG
+      ? `<p style="margin: 6px 0;"><strong>Dettaglio:</strong> ${esc(process.env.DETAIL_MSG)}</p>`
+      : "";
     const subject = `🚨 [ALLERTA] Fallimento: ${process.env.WORKFLOW_NAME}`;
     const html = `
       <div style="font-family: Arial, sans-serif; background-color: #0e0e0e; color: #ffffff; padding: 30px; border-radius: 8px;">
         <h2 style="color: #df293e; margin-top: 0;">🚨 Allerta Sistema Adrenalina Club</h2>
         <p style="font-size: 15px; color: #eeeeee;">Il seguente processo notturno automatico è <strong>FALLITO</strong>:</p>
         <div style="background-color: #1a1a1a; padding: 18px; border-left: 4px solid #df293e; margin: 20px 0; border-radius: 4px;">
-          <p style="margin: 6px 0;"><strong>Workflow:</strong> ${process.env.WORKFLOW_NAME}</p>
+          <p style="margin: 6px 0;"><strong>Workflow:</strong> ${esc(process.env.WORKFLOW_NAME)}</p>
           <p style="margin: 6px 0;"><strong>Stato:</strong> Fallito (Exit code non-zero o timeout)</p>
-          <p style="margin: 6px 0;"><strong>Data/Ora:</strong> ${process.env.TIMESTAMP}</p>
-          <p style="margin: 6px 0;"><strong>Log GitHub:</strong> <a href="${process.env.RUN_URL}" style="color: #58a6ff;">Visualizza Log Run</a></p>
+          ${detailHtml}
+          <p style="margin: 6px 0;"><strong>Data/Ora:</strong> ${esc(process.env.TIMESTAMP)}</p>
+          <p style="margin: 6px 0;"><strong>Log GitHub:</strong> <a href="${esc(process.env.RUN_URL)}" style="color: #58a6ff;">Visualizza Log Run</a></p>
         </div>
         <p style="color: #adaaaa; font-size: 13px;">Si prega di verificare i log per garantire la tempestiva riconciliazione dei tesserati e la validità dei backup.</p>
       </div>

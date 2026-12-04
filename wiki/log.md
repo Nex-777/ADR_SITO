@@ -4491,3 +4491,15 @@ pm audit --omit=dev riporta 0 vulnerabilità).
 - **Testing & Quality Assurance**:
   - Aggiornata suite `tests/approval-notifications.test.js` (13 test specifici). Test globali: 30 file passati (338/338 test).
   - Aggiornati `wiki/api_endpoints.md` e `wiki/log.md`. Versione bumped a `v1.06.43`.
+
+## [2026-12-04] fix | Resilienza Scraper CSEN & Dettaglio Step Falliti in Alert (v1.06.47)
+- **Scraper CSEN (`scripts/scraper_csen.js`)**:
+  - Risolto il fallimento da timeout transitorio nella lettura dei contatori residui (run `47221603097`, mentre sincronizzazione atleti e riconciliazione erano già passate con `0` pendenti in `registro_tesserati`).
+  - Introdotto retry automatico fino a 3 tentativi con backoff progressivo (5s / 15s), `waitUntil: 'domcontentloaded'` e timeout estesi (30s/20s).
+  - Introdotta `parseCsenCounters(htmlContent)` con guardia anti-zeri: impedisce la sovrascrittura silenziosa a `0` di `public.csen_status` se la pagina non contiene i marcatori `Ultimo accredito`.
+  - Aggiunto salvataggio automatico di `csen_error_scraper.png` e `csen_page_source.html` su fallimento definitivo per popolare gli artifact di GitHub Actions.
+- **Alert & Workflow (`.github/workflows/csen_sync.yml`, `scripts/notify_alert.sh`)**:
+  - Aggiunto il 4° parametro opzionale `DETAIL_MSG` in `notify_alert.sh` (Telegram + Email Resend) e tracciamento degli `outcome` per `sync_active`, `reconciliation` e `scraper` in `csen_sync.yml`, per indicare esattamente quale step è fallito e quali sono riusciti.
+- **Testing & Quality Assurance**:
+  - Creata suite `tests/csen-scraper.test.js` (4 test). Test globali: 31 file passati (353/353 test).
+  - Aggiornato `wiki/log.md`. Versione bumped a `v1.06.47`.

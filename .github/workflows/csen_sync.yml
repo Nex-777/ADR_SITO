@@ -37,6 +37,7 @@ jobs:
           npx playwright install --dry-run chromium || echo "Playwright check done"
 
       - name: Esegui Sincronizzazione CSEN (nuovi tesserati + rinnovi)
+        id: sync_active
         env:
           CSEN_USER: ${{ secrets.CSEN_USER }}
           CSEN_PASS: ${{ secrets.CSEN_PASS }}
@@ -47,6 +48,7 @@ jobs:
         run: node scripts/csen_sync_active.js
 
       - name: Esegui Riconciliazione ed Auto-Healing
+        id: reconciliation
         if: always()
         env:
           CSEN_USER: ${{ secrets.CSEN_USER }}
@@ -57,6 +59,7 @@ jobs:
         run: node scripts/csen_reconciliation.js
 
       - name: Aggiorna Contatori Tessere Residue
+        id: scraper
         if: always()
         env:
           CSEN_USER: ${{ secrets.CSEN_USER }}
@@ -82,7 +85,17 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+          OUTCOME_SYNC: ${{ steps.sync_active.outcome }}
+          OUTCOME_REC: ${{ steps.reconciliation.outcome }}
+          OUTCOME_SCRAPER: ${{ steps.scraper.outcome }}
         run: |
-          bash scripts/notify_alert.sh "CSEN Active Sync" "failure" "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          FAILED=""
+          SUCCEEDED=""
+          [ "$OUTCOME_SYNC" = "success" ] && SUCCEEDED="${SUCCEEDED:+$SUCCEEDED, }Sync Tesserati" || FAILED="${FAILED:+$FAILED, }Sync Tesserati ($OUTCOME_SYNC)"
+          [ "$OUTCOME_REC" = "success" ] && SUCCEEDED="${SUCCEEDED:+$SUCCEEDED, }Riconciliazione" || FAILED="${FAILED:+$FAILED, }Riconciliazione ($OUTCOME_REC)"
+          [ "$OUTCOME_SCRAPER" = "success" ] && SUCCEEDED="${SUCCEEDED:+$SUCCEEDED, }Contatori Tessere Residue" || FAILED="${FAILED:+$FAILED, }Contatori Tessere Residue ($OUTCOME_SCRAPER)"
+          DETAIL_MSG="Fallito: ${FAILED:-step precedente}"
+          [ -n "$SUCCEEDED" ] && DETAIL_MSG="${DETAIL_MSG} | OK: ${SUCCEEDED}"
+          bash scripts/notify_alert.sh "CSEN Active Sync" "failure" "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" "$DETAIL_MSG"
 
 
