@@ -1,3 +1,7 @@
+> **⚠️ ARCHIVIO STORICO DEPRECATO (COPE 7.0)**  
+> Questa cartella `wiki/` è conservata esclusivamente come archivio storico in sola lettura.  
+> La documentazione attiva e modulare del progetto si trova in **[`docs/wiki/00-INDEX.md`](../docs/wiki/00-INDEX.md)** (con ADR in [`docs/adr/`](../docs/adr/)).
+
 # Wiki Index - Table of Contents
 
 Welcome to the **Adrenalina Club (ADR_SITO)** LLM Wiki. This is a persistent knowledge base documenting the architecture, workflows, and integrations of the Adrenalina Club ecosystem.
